@@ -3,7 +3,7 @@ local AudioManager = {}
 
 local sfx = {}
 local isMuted = false
-local defaultVolume = 0.8
+local defaultVolume = 0.4
 
 function AudioManager.init()
     -- Map logical action keys to your physical audio assets

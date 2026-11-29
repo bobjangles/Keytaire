@@ -33,6 +33,7 @@ local cursor = {
 
 local selected = nil 
 local undo = Undo.new(500)
+local restartArmedUntil=0
 
 local function newGame()
     local deck = Deck.newDeck()
@@ -236,10 +237,18 @@ local function checkAndSetWin()
     end
 end
 
+local function buildFonts()
+    -- window-pixels per virtual unit, times the monitor's DPI scale
+    local s = TLfres.getScale(GAME_W, GAME_H) * love.graphics.getDPIScale()
+    fonts.small = love.graphics.newFont(14, "normal", s)
+    fonts.big = love.graphics.newFont(24, "normal", s)
+    fonts.small:setFilter("linear", "linear")
+    fonts.big:setFilter("linear", "linear")
+end
+
 function love.load()
     love.graphics.setDefaultFilter("nearest", "nearest")
-    fonts.small = love.graphics.newFont(14)
-    fonts.big = love.graphics.newFont(24)
+    buildFonts()
 
     local ok, img = pcall(function() return love.graphics.newImage("PNG/Texturelabs_Fabric_184M.jpg") end)
     if ok and img then bgImage = img else bgImage = nil end
@@ -247,6 +256,10 @@ function love.load()
     AudioManager.init()
 
     newGame()
+end
+
+function love.resize(w, h)
+    buildFonts()
 end
 
 local function cursorToXY(a, i)
@@ -320,8 +333,15 @@ function love.keypressed(key)
 
     -- Allow resetting/restarting at any point (even during the cascade solve animation)
     if action == "restart" then
-        newGame()
-        AudioManager.play("slide8") -- AUDIO: Shuffling the deck for a new game
+        local now = love.timer.getTime()
+        if state.win or now <= restartArmedUntil then
+            restartArmedUntil=0
+            newGame()
+            AudioManager.play("slide8")
+        else
+            restartArmedUntil = now + 1.5
+            AudioManager.play("shove")
+        end
         return
     end
 
@@ -655,6 +675,14 @@ function love.draw()
         love.graphics.setLineWidth(3)
         love.graphics.rectangle("line", cx - 4, cy - 4, CARD_W + 8, CARD_H + 8, 8)
         love.graphics.setLineWidth(1)
+    end
+
+    if love.timer.getTime() <= restartArmedUntil then
+        love.graphics.setFont(fonts.big)
+        love.graphics.setColor(0, 0, 0, 0.6)
+        love.graphics.rectangle("fill", GAME_W/2 - 180, GAME_H/2 - 30, 360, 60, 8)
+        love.graphics.setColor(1, 1, 1)
+        love.graphics.printf("Press R again to restart", GAME_W/2 - 180, GAME_H/2 - 14, 360, "center")
     end
 
     TLfres.endRendering()
