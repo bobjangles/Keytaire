@@ -1,9 +1,15 @@
 -- audio_manager.lua
 local AudioManager = {}
 
-local sfx = {}
+local POOL_SIZE = 4      -- copies of each sound, so quick repeats overlap instead of cutting off
+local pools = {}
 local isMuted = false
-local defaultVolume = 0.4
+local volume = 0.4       -- master volume, 0..1 (main.lua loads the saved value at start-up)
+
+-- Volume is applied to everything at once through the master volume
+local function applyMaster()
+    love.audio.setVolume(isMuted and 0 or volume)
+end
 
 function AudioManager.init()
     -- Map logical action keys to your physical audio assets
@@ -19,37 +25,56 @@ function AudioManager.init()
 
     for key, path in pairs(soundFiles) do
         if love.filesystem.getInfo(path) then
-            sfx[key] = love.audio.newSource(path, "static")
+            local base = love.audio.newSource(path, "static")
+            local pool = { base }
+            for i = 2, POOL_SIZE do pool[i] = base:clone() end
+            pool.next = 1
+            pools[key] = pool
         else
             print(("[AudioManager] Warning: Could not find sound file at '%s'"):format(path))
         end
     end
+
+    applyMaster()
 end
 
 function AudioManager.play(name, customPitch)
-    if isMuted or not sfx[name] then return end
+    if isMuted or volume <= 0 then return end
+    local pool = pools[name]
+    if not pool then return end
 
-    local source = sfx[name]
+    -- take the next copy in the pool, so rapid inputs can overlap
+    local source = pool[pool.next]
+    pool.next = pool.next % #pool + 1
 
-    -- TRICK FOR JUICY FEEL: Subtle pitch variation
-    -- If a pitch isn't explicitly provided, vary it randomly between 0.95 and 1.05
+    -- TRICK FOR JUICY FEEL: subtle pitch variation (0.95 - 1.05) unless a pitch is given,
     -- so every single card interaction sounds slightly unique.
-    local pitch = customPitch or (love.math.random(95, 105) / 100)
-    source:setPitch(pitch)
-    source:setVolume(defaultVolume)
-
-    -- If the sound is already playing (e.g. rapid inputs), rewind it to start immediately
-    if source:isPlaying() then
-        source:seek(0)
-    end
+    source:stop()
+    source:setPitch(customPitch or (love.math.random(95, 105) / 100))
     source:play()
 end
 
+function AudioManager.setVolume(v)
+    volume = math.max(0, math.min(1, v))
+    applyMaster()
+end
+
+function AudioManager.getVolume()
+    return volume
+end
+
+function AudioManager.setMuted(m)
+    isMuted = m and true or false
+    applyMaster()
+end
+
+function AudioManager.isMuted()
+    return isMuted
+end
+
 function AudioManager.toggleMute()
-    isMuted = not isMuted
-    if isMuted then
-        love.audio.stop()
-    end
+    AudioManager.setMuted(not isMuted)
+    return isMuted
 end
 
 return AudioManager

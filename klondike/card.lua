@@ -9,21 +9,25 @@ local suits = { "s", "h", "d", "c" }
 
 function Card.new(rankIndex, suitIndex)
     local self = setmetatable({}, Card)
+    self.id = (suitIndex - 1) * 13 + rankIndex   -- unique 1..52, used by undo snapshots
     self.rankIndex = rankIndex
     self.suitIndex = suitIndex
     self.rank = ranks[rankIndex]
     self.suit = suits[suitIndex]
     self.faceUp = false
-    self.color = (suitIndex == 2 or suitIndex == 3) and {1,0,0} or {0,0,0}
-    self.x = nil 
-    self.y = nil 
+    self.x = nil
+    self.y = nil
+    self.delay = 0        -- seconds to wait before moving (used for the deal animation)
+    self.moving = false   -- true while the card is still travelling to its target
     return self
 end
 
 function Card:draw(x, y, w, h, isSelected)
     love.graphics.setColor(1,1,1,1)
 
-    local tex = self.faceUp and ImageCache.getCardImage(self.rank, self.suit) or ImageCache.getBackImage()
+    -- cards still waiting for their turn in the deal animation show their back
+    local showFace = self.faceUp and self.delay <= 0
+    local tex = showFace and ImageCache.getCardImage(self.rank, self.suit) or ImageCache.getBackImage()
 
     if not tex then return end
 
@@ -35,7 +39,7 @@ function Card:draw(x, y, w, h, isSelected)
     love.graphics.setShader(Shaders.dropShadow)
     love.graphics.draw(tex, x + offset, y + offset, 0, sx, sy)
     love.graphics.setShader()
-    
+
     -- Card
     love.graphics.setColor(1, 1, 1)
     love.graphics.draw(tex, x, y, 0, sx, sy)
@@ -46,11 +50,15 @@ function Card:update(dt, targetX, targetY)
     if self.x == nil or self.y == nil then
         self.x = targetX
         self.y = targetY
+        self.moving = false
         return
     end
 
-    -- Snappier animation speed
-    local speed = 25
+    if self.delay > 0 then
+        self.delay = self.delay - dt
+        return
+    end
+
     local dx = targetX - self.x
     local dy = targetY - self.y
 
@@ -59,13 +67,15 @@ function Card:update(dt, targetX, targetY)
         self.x = targetX
         self.y = targetY
     else
-        self.x = self.x + dx * speed * dt
-        self.y = self.y + dy * speed * dt
+        -- Frame-rate independent easing (the old dx * speed * dt overshoots on a slow frame)
+        local k = 1 - math.exp(-22 * dt)
+        self.x = self.x + dx * k
+        self.y = self.y + dy * k
     end
+
+    self.moving = math.abs(targetX - self.x) > 3 or math.abs(targetY - self.y) > 3
 end
 
-function Card:rank() return self.rankIndex end
-function Card:suit() return self.suitIndex end
 function Card:isRed() return (self.suitIndex == 2 or self.suitIndex == 3) end
 
 return Card

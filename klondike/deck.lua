@@ -15,15 +15,31 @@ function M.newDeck()
     return deck
 end
 
-local function shuffle(deck)
-    for i = #deck, 2, -1 do
-        local j = math.random(i)
-        deck[i], deck[j] = deck[j], deck[i]
+-- Small deterministic generator (Park-Miller "minimal standard").
+-- The same seed always gives the same deal, which is what makes "Deal #123456"
+-- and "Restart this deal" possible. All intermediate values stay far below 2^53,
+-- so the result is identical on LuaJIT and plain Lua.
+function M.newRng(seed)
+    local state = math.floor(seed) % 2147483647
+    if state == 0 then state = 1 end
+    return function(n)
+        state = (state * 16807) % 2147483647
+        return (state % n) + 1
     end
 end
 
-function M.shuffle(deck)
-    shuffle(deck)
+-- A short, human-friendly deal number (1..999999)
+function M.randomSeed()
+    return math.random(1, 999999)
+end
+
+-- rng is optional: pass M.newRng(seed) for a repeatable shuffle
+function M.shuffle(deck, rng)
+    rng = rng or math.random
+    for i = #deck, 2, -1 do
+        local j = rng(i)
+        deck[i], deck[j] = deck[j], deck[i]
+    end
 end
 
 function M.draw(deck)

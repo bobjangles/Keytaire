@@ -10,8 +10,17 @@ function Rules.isBuildDescendingAlt(c1, c2)
     return (c1.rankIndex + 1 == c2.rankIndex) and (c1:isRed() ~= c2:isRed())
 end
 
+-- A run is valid when every card is one rank lower than, and the opposite
+-- colour of, the card before it.
+function Rules.isValidRun(seq)
+    for i = 1, #seq - 1 do
+        if not Rules.isBuildDescendingAlt(seq[i + 1], seq[i]) then return false end
+    end
+    return true
+end
+
 function Rules.canMoveSequenceToTableau(seq, destPile)
-    if #seq == 0 then return false end
+    if #seq == 0 or not Rules.isValidRun(seq) then return false end
     local top = Rules.getTopOfPile(destPile)
     if not top then
         -- only a King can be placed on empty
