@@ -25,4 +25,4 @@ To-do List
 - Update face card with own pixelart
 - better win condition animation
 
-This project was made with contributions from GitHub Copilot AI
+Code in this project was made with contributions from Github AI, and Claude. All assets were made by hand by me :)
