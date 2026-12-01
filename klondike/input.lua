@@ -6,12 +6,24 @@ Input.bindings = {
     up = {"up", "k"},
     down = {"down", "j"},
     select = {"space"},
-    move = {"return", "m"},
+    move = {"return", "kpenter", "m"},
     restart = {"r"},
     autofound = {"f"},
     undo = {"u"},
     redo = {"n"},
+    hint = {"t"},
+    menu = {"escape"},
 }
+
+-- key -> action lookup, built once (the original searched every binding on every key press)
+local lookup = {}
+function Input.rebuild()
+    lookup = {}
+    for action, list in pairs(Input.bindings) do
+        for _, k in ipairs(list) do lookup[k] = action end
+    end
+end
+Input.rebuild() -- call again if you edit Input.bindings at runtime
 
 -- Combo internal state
 Input.lastKey = nil
@@ -54,13 +66,7 @@ function Input.getAction(key, isShift, now)
     Input.lastKey = nil
 
     -- 5) Match standard bindings
-    for action, list in pairs(Input.bindings) do
-        for _, k in ipairs(list) do
-            if k == key then return action end
-        end
-    end
-
-    return nil
+    return lookup[key]
 end
 
 return Input
