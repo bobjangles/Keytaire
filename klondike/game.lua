@@ -29,10 +29,8 @@ end
 
 -- ---------------------------------------------------------------- setup
 
-function Game.new(seed, drawCount)
+function Game.new()
     local self = setmetatable({}, Game)
-    self.seed = seed or Deck.randomSeed()
-    self.drawCount = (drawCount == 3) and 3 or 1
     self.moves = 0
     self.elapsed = 0            -- seconds, advanced by main.lua
     self.started = false        -- becomes true on the first move
@@ -40,7 +38,7 @@ function Game.new(seed, drawCount)
     self.autoCompleting = false -- true while the finishing cascade runs
 
     local deck = Deck.newDeck()
-    Deck.shuffle(deck, Deck.newRng(self.seed))
+    Deck.shuffle(deck)
 
     self.cards = {}
     for _, c in ipairs(deck) do self.cards[c.id] = c end
@@ -70,7 +68,7 @@ function Game.new(seed, drawCount)
     for j = 1, 7 do
         for i = j, 7 do
             n = n + 1
-            self.tableau[i][j].delay = n * 0.03
+            self.tableau[i][j].delay = n * 0.015
         end
     end
 
@@ -133,15 +131,10 @@ function Game:foundationTotal()
     return total
 end
 
-function Game:checkWin()
-    if self:foundationTotal() == 52 then self.won = true end
-    return self.won
-end
-
 function Game:noteMove()
     self.moves = self.moves + 1
     self.started = true
-    self:checkWin()
+    if self:foundationTotal() == 52 then self.won = true end
 end
 
 -- ---------------------------------------------------------------- moves
@@ -167,8 +160,7 @@ function Game:move(src, area, index)
     return true
 end
 
--- Turn over cards from the stock (1 or 3), or recycle the waste when the stock is empty.
--- Returns ok, "draw" | "redeal"
+-- Turn over a card from the stock, or recycle the waste when the stock is empty.
 function Game:draw()
     if #self.stock == 0 then
         if #self.waste == 0 then return false end
@@ -178,45 +170,31 @@ function Game:draw()
             self.stock[#self.stock + 1] = c
         end
         self:noteMove()
-        return true, "redeal"
+        return true
     end
-    local n = math.min(self.drawCount, #self.stock)
-    for _ = 1, n do
-        local c = table.remove(self.stock)
-        c.faceUp = true
-        self.waste[#self.waste + 1] = c
-    end
+    local c = table.remove(self.stock)
+    c.faceUp = true
+    self.waste[#self.waste + 1] = c
     self:noteMove()
-    return true, "draw"
+    return true
 end
 
--- Moving a whole column onto an empty column changes nothing.
-local function isPointless(self, src, destIndex)
-    return src.area == "tableau" and src.abs == 1 and #self.tableau[destIndex] == 0
-end
-
--- "Do the obvious thing" with the cards at `src`:
--- foundation first, then a tableau pile (a pile with cards on it is preferred to an empty one).
--- Returns ok, "foundation" | "tableau"
+-- What Enter does on a card (same as before):
+--   a single tableau card  -> a foundation, if it fits
+--   the waste card         -> a foundation, otherwise the first tableau pile it fits on
 function Game:autoMove(src)
+    if src.area == "foundation" then return false end
     local cards = self:cardsFrom(src)
     if not cards then return false end
 
-    if #cards == 1 and src.area ~= "foundation" then
-        for f = 1, 4 do
-            if self:canPlace(cards, "foundation", f, src) then
-                return self:move(src, "foundation", f), "foundation"
-            end
-        end
+    if #cards == 1 then
+        local f = self:canGoFoundation(cards[1])
+        if f then return self:move(src, "foundation", f) end
     end
-
-    for pass = 1, 2 do
+    if src.area == "waste" then
         for t = 1, 7 do
-            local wantEmpty = (pass == 2)
-            if (#self.tableau[t] == 0) == wantEmpty
-                and self:canPlace(cards, "tableau", t, src)
-                and not isPointless(self, src, t) then
-                return self:move(src, "tableau", t), "tableau"
+            if self:canPlace(cards, "tableau", t, src) then
+                return self:move(src, "tableau", t)
             end
         end
     end
@@ -226,7 +204,7 @@ end
 -- ---------------------------------------------------------------- hints
 
 -- Useful moves, best first. Each entry is { prio, from = src, to = {area,index} }
--- or { prio, draw = true, redeal = bool } for "turn over the stock".
+-- or { prio, draw = true } for "turn over the stock".
 function Game:hints()
     local list = {}
     local function add(prio, from, to)
@@ -302,10 +280,8 @@ function Game:hints()
     end)
 
     -- 4. last resort: turn over the stock
-    if #self.stock > 0 then
+    if #self.stock > 0 or #self.waste > 0 then
         list[#list + 1] = { prio = 9, draw = true }
-    elseif #self.waste > 0 then
-        list[#list + 1] = { prio = 9, draw = true, redeal = true }
     end
 
     return list
@@ -377,7 +353,7 @@ function Game:autoCompleteStep()
     end
     if moved then
         self.moves = self.moves + 1
-        self:checkWin()
+        if self:foundationTotal() == 52 then self.won = true end
     end
     return moved
 end

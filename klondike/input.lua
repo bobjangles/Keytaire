@@ -12,14 +12,10 @@ Input.bindings = {
     undo = {"u"},
     redo = {"n"},
     hint = {"t"},
-    help = {"f1"},
     menu = {"escape"},
-    mute = {"s"},
-    volumeUp = {"=", "+", "kp+"},
-    volumeDown = {"-", "kp-"},
 }
 
--- key -> action lookup, built from the bindings above
+-- key -> action lookup, built once (the original searched every binding on every key press)
 local lookup = {}
 function Input.rebuild()
     lookup = {}
@@ -34,45 +30,28 @@ Input.lastKey = nil
 Input.lastKeyTime = 0
 Input.SEQ_TIMEOUT = 0.5 -- seconds for double-press sequences
 
--- Evaluates the raw input and returns a unified Action String.
--- mods = { shift = bool, ctrl = bool }
-function Input.getAction(key, mods, now)
-    local shift = mods and mods.shift
-    local ctrl = mods and mods.ctrl
-
-    -- Ctrl-R = redo (like vim). Other Ctrl combinations do nothing.
-    if ctrl then
-        Input.lastKey = nil
-        if key == "r" then return "redo" end
-        return nil
-    end
-
+-- Evaluates the raw input and returns a unified Action String
+function Input.getAction(key, isShift, now)
     -- 1) Handle uppercase G -> bottom row
-    if key == "g" and shift then
+    if key == "g" and isShift then
         Input.lastKey = nil
         return "bottomRow"
     end
 
     -- 2) Handle '$' (far right)
-    if key == "$" or key == "end" or (key == "4" and shift) then
+    if key == "$" or key == "end" or (key == "4" and isShift) then
         Input.lastKey = nil
         return "farRight"
     end
 
     -- 3) Handle '0' (far left)
-    if key == "0" or key == "home" then
+    if key == "0" then
         Input.lastKey = nil
         return "farLeft"
     end
 
-    -- 4) '?' (shift + /) -> help
-    if key == "?" or (key == "/" and shift) then
-        Input.lastKey = nil
-        return "help"
-    end
-
-    -- 5) Handle 'gg' double-press -> top row
-    if key == "g" and not shift then
+    -- 4) Handle 'gg' double-press -> top row
+    if key == "g" and not isShift then
         if Input.lastKey == "g" and (now - Input.lastKeyTime) <= Input.SEQ_TIMEOUT then
             Input.lastKey = nil
             return "topRow"
@@ -86,7 +65,7 @@ function Input.getAction(key, mods, now)
     -- Clear sequence state if any other key is pressed
     Input.lastKey = nil
 
-    -- 6) Match standard bindings
+    -- 5) Match standard bindings
     return lookup[key]
 end
 

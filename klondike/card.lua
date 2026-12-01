@@ -18,7 +18,7 @@ function Card.new(rankIndex, suitIndex)
     self.x = nil
     self.y = nil
     self.delay = 0        -- seconds to wait before moving (used for the deal animation)
-    self.moving = false   -- true while the card is still travelling to its target
+    self.flying = false   -- true while the card is still travelling (drawn on top of the others)
     return self
 end
 
@@ -45,18 +45,20 @@ function Card:draw(x, y, w, h, isSelected)
     love.graphics.draw(tex, x, y, 0, sx, sy)
 end
 
+-- Moves the card towards its target. Returns true while it is still on its way,
+-- so main.lua can skip updating cards that have settled.
 function Card:update(dt, targetX, targetY)
     -- if X or Y is nil, snap to target instantly for the first frame
     if self.x == nil or self.y == nil then
         self.x = targetX
         self.y = targetY
-        self.moving = false
-        return
+        self.flying = false
+        return false
     end
 
     if self.delay > 0 then
         self.delay = self.delay - dt
-        return
+        return true
     end
 
     local dx = targetX - self.x
@@ -66,14 +68,16 @@ function Card:update(dt, targetX, targetY)
     if math.abs(dx) < 0.5 and math.abs(dy) < 0.5 then
         self.x = targetX
         self.y = targetY
-    else
-        -- Frame-rate independent easing (the old dx * speed * dt overshoots on a slow frame)
-        local k = 1 - math.exp(-22 * dt)
-        self.x = self.x + dx * k
-        self.y = self.y + dy * k
+        self.flying = false
+        return false
     end
 
-    self.moving = math.abs(targetX - self.x) > 3 or math.abs(targetY - self.y) > 3
+    -- Frame-rate independent easing (the old dx * speed * dt overshoots on a slow frame)
+    local k = 1 - math.exp(-22 * dt)
+    self.x = self.x + dx * k
+    self.y = self.y + dy * k
+    self.flying = math.abs(targetX - self.x) > 3 or math.abs(targetY - self.y) > 3
+    return true
 end
 
 function Card:isRed() return (self.suitIndex == 2 or self.suitIndex == 3) end

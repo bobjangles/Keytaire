@@ -3,11 +3,11 @@
 -- The keys ("place1", "place2", "slide1", "slide8", "shove", "pack_open") are used below to trigger them.
 --
 -- File overview:
---   main.lua   love callbacks, cursor/keyboard/mouse handling, drawing the table
---   game.lua   the rules engine (moves, hints, undo snapshots) - no drawing
---   layout.lua where every card sits, and which pile is under the mouse
---   ui.lua     sidebar, menu, help, statistics, toasts
---   settings.lua  volume / draw mode / statistics, saved between runs
+--   main.lua      love callbacks, cursor/keyboard handling, drawing the table
+--   game.lua      the rules engine (moves, hints, undo snapshots) - no drawing
+--   layout.lua    where every card sits (recomputed only when something changed)
+--   ui.lua        counter, menu, win panel, prompts
+--   settings.lua  volume and the counter on/off setting, saved between runs
 
 local AudioManager = require "audio_manager"
 local Game = require "game"
@@ -24,40 +24,37 @@ local CARD_W, CARD_H = Layout.CARD_W, Layout.CARD_H
 
 local game                                   -- the current Game (game.lua)
 local undo = Undo.new(500)
-local layout                                 -- card target positions, rebuilt every frame
 local hand = nil                             -- lifted cards { area, index, abs }; they stay in their pile until dropped
 local cursor = { area = "stock", index = 1, cardIndex = 0 }
 
-local screen = nil                           -- nil while playing, else "menu" | "help" | "stats"
-local helpFrom = nil                         -- "menu" when Controls was opened from the menu
+local menuOpen = false
 local menuSel = 1
 local menuItems = {}
 
 local hint, hintList, hintIdx, hintUntil = nil, nil, 0, 0
 local toast = { text = nil, t = 0 }
-local volumeFlash = 0                        -- seconds left to show the volume bar
 local restartArmedUntil = 0                  -- "press R again" window
-local winInfo, winRecorded = nil, false
+local winShown = false                       -- true once the win panel is up
 local winFx = { items = {}, queue = {}, timer = 0 }
 local autoTimer = 0
 local hasFocus = true
 local bgImage = nil
 local fonts = {}
 
+-- Work is only done when needed:
+local layoutDirty = true                     -- card positions must be recomputed
+local animating = true                       -- some card is still moving
+local fontsDirty, fontTimer = false, 0       -- window was resized; rebuild fonts once it settles
+
 local faceUpCount = Game.faceUpCount
 local firstFaceUp = Game.firstFaceUp
 
 local function now() return love.timer.getTime() end
 
-local function showToast(message)
-    toast.text = message
-    toast.t = 2.2
-end
-
 -- ---------------------------------------------------------------- fonts
 
 -- Fonts are rasterised at the size they are actually shown at, so text stays sharp
--- at any window size. Rebuilt whenever the window changes (see love.resize).
+-- at any window size. Rebuilt shortly after the window stops being resized.
 local function buildFonts()
     local s = TLfres.getScale(GAME_W, GAME_H) * love.graphics.getDPIScale()
     local function make(size)
@@ -92,58 +89,78 @@ local function clampCursor()
     end
 end
 
--- Go to a tableau column. keepDepth keeps the same card position when moving sideways.
-local function focusTableau(col, keepDepth)
-    cursor.area = "tableau"
-    cursor.index = math.max(1, math.min(7, col))
-    if not keepDepth then cursor.cardIndex = 0 end -- 0 = the bottom (topmost) card of the pile
-    clampCursor()
-end
-
-local function focusTop(area, index)
-    cursor.area = area
-    cursor.index = index or 1
-    cursor.cardIndex = 0
-    clampCursor()
-end
-
 local function moveCursor(dir)
-    if cursor.area == "tableau" then
-        local n = faceUpCount(game.tableau[cursor.index])
-        if dir == "left" then
-            focusTableau(cursor.index - 1, true)
-        elseif dir == "right" then
-            focusTableau(cursor.index + 1, true)
-        elseif dir == "down" then
-            if n > 0 then
-                cursor.cardIndex = math.min(n, (cursor.cardIndex > 0 and cursor.cardIndex or n) + 1)
-            end
-        elseif dir == "up" then
-            if n == 0 or cursor.cardIndex <= 1 then
-                -- leave the tableau for the top-row item above this column
-                local area, index = Layout.topItemForColumn(cursor.index)
-                focusTop(area, index)
-            else
-                cursor.cardIndex = cursor.cardIndex - 1
-            end
+    if dir == "left" then
+        if cursor.area == "tableau" then
+            cursor.index = math.max(1, cursor.index - 1)
+            local n = faceUpCount(game.tableau[cursor.index])
+            cursor.cardIndex = n == 0 and 0 or math.min(cursor.cardIndex > 0 and cursor.cardIndex or n, n)
+        elseif cursor.area == "foundation" then
+            if cursor.index > 1 then cursor.index = cursor.index - 1 else cursor.area = "waste"; cursor.index = 1 end
+        elseif cursor.area == "waste" then
+            cursor.area = "stock"; cursor.index = 1
         end
-    else
-        if dir == "left" then
-            if cursor.area == "foundation" then
-                if cursor.index > 1 then cursor.index = cursor.index - 1 else focusTop("waste") end
-            elseif cursor.area == "waste" then
-                focusTop("stock")
+    elseif dir == "right" then
+        if cursor.area == "tableau" then
+            cursor.index = math.min(7, cursor.index + 1)
+            local n = faceUpCount(game.tableau[cursor.index])
+            cursor.cardIndex = n == 0 and 0 or math.min(cursor.cardIndex > 0 and cursor.cardIndex or n, n)
+        elseif cursor.area == "stock" then cursor.area = "waste"
+        elseif cursor.area == "waste" then cursor.area = "foundation"; cursor.index = 1
+        elseif cursor.area == "foundation" then cursor.index = math.min(4, cursor.index + 1) end
+    elseif dir == "down" then
+        if cursor.area == "tableau" then
+            local n = faceUpCount(game.tableau[cursor.index])
+            if n > 0 then cursor.cardIndex = math.min(n, (cursor.cardIndex > 0 and cursor.cardIndex or n) + 1) end
+        else
+            cursor.area = "tableau"; cursor.index = 1
+            local n = faceUpCount(game.tableau[cursor.index])
+            cursor.cardIndex = n > 0 and n or 0
+        end
+    elseif dir == "up" then
+        if cursor.area == "tableau" then
+            local n = faceUpCount(game.tableau[cursor.index])
+            if n == 0 or cursor.cardIndex <= 1 then
+                cursor.area = "stock"; cursor.index = 1; cursor.cardIndex = 0
+            else
+                cursor.cardIndex = math.max(1, cursor.cardIndex - 1)
             end
-        elseif dir == "right" then
-            if cursor.area == "stock" then focusTop("waste")
-            elseif cursor.area == "waste" then focusTop("foundation", 1)
-            elseif cursor.area == "foundation" then cursor.index = math.min(4, cursor.index + 1) end
-        elseif dir == "down" then
-            focusTableau(Layout.columnForTopItem(cursor.area, cursor.index), false)
-        elseif dir == "up" then
-            focusTop("stock")
+        else
+            cursor.area = "stock"; cursor.index = 1; cursor.cardIndex = 0
         end
     end
+end
+
+local function moveToFarRight()
+    if cursor.area == "tableau" then
+        cursor.index = 7
+        local n = faceUpCount(game.tableau[7])
+        cursor.cardIndex = n > 0 and n or 0
+    else
+        cursor.area = "foundation"; cursor.index = 4; cursor.cardIndex = 0
+    end
+end
+
+local function moveToFarLeft()
+    if cursor.area == "tableau" then
+        cursor.index = 1
+        local n = faceUpCount(game.tableau[1])
+        cursor.cardIndex = n > 0 and n or 0
+    else
+        cursor.area = "stock"; cursor.index = 1; cursor.cardIndex = 0
+    end
+end
+
+local function moveToBottomRow()
+    cursor.area = "tableau"
+    if not cursor.index or cursor.index < 1 then cursor.index = 1 end
+    cursor.index = math.min(7, cursor.index)
+    local n = faceUpCount(game.tableau[cursor.index])
+    cursor.cardIndex = n > 0 and n or 0
+end
+
+local function moveToTopRow()
+    cursor.area = "stock"; cursor.index = 1; cursor.cardIndex = 0
 end
 
 -- The cards under the cursor as a source for game:move(), or nil if there is nothing to pick up
@@ -164,19 +181,16 @@ end
 
 -- ---------------------------------------------------------------- new game / win
 
-local function newGame(seed)
-    -- throwing away a deal you had started breaks the winning streak
-    if game and game.started and not game.won then Settings.recordAbandon() end
-
-    game = Game.new(seed, Settings.drawCount)
+local function newGame()
+    game = Game.new()
     undo:clear()
     hand = nil
     hint, hintList, hintIdx = nil, nil, 0
-    winInfo, winRecorded = nil, false
+    winShown = false
     winFx = { items = {}, queue = {}, timer = 0 }
     autoTimer = 0
     restartArmedUntil = 0
-    focusTop("stock")
+    moveToTopRow()
 
     -- every card starts on the stock and flies out to its place
     local sx, sy = Layout.slot("stock")
@@ -184,18 +198,14 @@ local function newGame(seed)
         local c = game.cards[id]
         c.x, c.y = sx, sy
     end
-    layout = Layout.compute(game, hand, cursor)
+    layoutDirty = true
+    animating = true
 end
 
 local function onWin()
-    if winRecorded then return end
-    winRecorded = true
+    if winShown then return end
+    winShown = true
     game.autoCompleting = false
-    local info = Settings.recordWin(game.drawCount, game.elapsed, game.moves)
-    winInfo = {
-        time = game.elapsed, moves = game.moves,
-        newBestTime = info.newBestTime, newBestMoves = info.newBestMoves,
-    }
 
     -- queue the celebration: kings first, one card from each foundation at a time
     winFx.queue = {}
@@ -223,14 +233,12 @@ end
 -- Runs a move; keeps an undo snapshot only if the move really happened
 local function attempt(fn)
     local snap = game:snapshot()
-    local wasStarted = game.started
-    local ok, info = fn()
+    local ok = fn()
     if ok then
         undo:push(snap)
-        if not wasStarted and game.started then Settings.recordStart() end
         afterChange()
     end
-    return ok, info
+    return ok
 end
 
 -- ---------------------------------------------------------------- actions
@@ -242,8 +250,7 @@ local function doSelect()
         return
     end
     if cursor.area == "stock" then
-        local ok = attempt(function() return game:draw() end)
-        AudioManager.play(ok and "slide8" or "pack_open")
+        AudioManager.play(attempt(function() return game:draw() end) and "slide8" or "pack_open")
         return
     end
     local src = cursorSource()
@@ -257,23 +264,18 @@ end
 
 local function doMove()
     if hand then
+        local src = hand
+        hand = nil                    -- the cards go where you point, or back where they came from
         local ok = false
         if cursor.area == "tableau" or cursor.area == "foundation" then
-            local src = hand
             ok = attempt(function() return game:move(src, cursor.area, cursor.index) end)
         end
-        if ok then
-            hand = nil
-            AudioManager.play("place2")
-        else
-            AudioManager.play("pack_open") -- can't go there; the cards stay in your hand
-        end
+        AudioManager.play(ok and "place2" or "pack_open")
         return
     end
 
     if cursor.area == "stock" then
-        local ok = attempt(function() return game:draw() end)
-        AudioManager.play(ok and "slide8" or "pack_open")
+        AudioManager.play(attempt(function() return game:draw() end) and "slide8" or "pack_open")
         return
     end
 
@@ -286,20 +288,19 @@ local function doMove()
     AudioManager.play(ok and "place2" or "pack_open")
 end
 
--- 'f': send the held card, or the card under the cursor, to a foundation
+-- 'f': send the lifted card to a foundation
 local function doAutoFound()
-    local src = hand or cursorSource()
-    if not src then AudioManager.play("pack_open"); return end
-    local cards = game:cardsFrom(src)
+    if not hand then return end
+    local cards = game:cardsFrom(hand)
     if cards and #cards == 1 then
-        for f = 1, 4 do
-            if game:canPlace(cards, "foundation", f, src) then
-                local ok = attempt(function() return game:move(src, "foundation", f) end)
-                if ok then
-                    hand = nil
-                    AudioManager.play("place2")
-                    return
-                end
+        local f = game:canGoFoundation(cards[1])
+        if f then
+            local src = hand
+            local ok = attempt(function() return game:move(src, "foundation", f) end)
+            if ok then
+                hand = nil
+                AudioManager.play("place2")
+                return
             end
         end
     end
@@ -313,8 +314,6 @@ local function doUndo()
         hand = nil
         afterChange()
         AudioManager.play("slide8")
-    else
-        AudioManager.play("pack_open")
     end
 end
 
@@ -325,8 +324,6 @@ local function doRedo()
         hand = nil
         afterChange()
         AudioManager.play("slide8")
-    else
-        AudioManager.play("pack_open")
     end
 end
 
@@ -336,7 +333,7 @@ local function doHint()
         hintIdx = 0
     end
     if #hintList == 0 then
-        showToast("No moves left - try undo, or start a new deal")
+        toast.text, toast.t = "No moves left - try undo or a new game", 2.2
         AudioManager.play("pack_open")
         return
     end
@@ -358,103 +355,57 @@ local function requestRestart()
     end
 end
 
--- ---------------------------------------------------------------- volume
+-- ---------------------------------------------------------------- menu
+
+local function closeMenu()
+    menuOpen = false
+    Settings.save()
+end
 
 local function changeVolume(delta)
     local v = math.floor((Settings.volume + delta) * 10 + 0.5) / 10
-    v = math.max(0, math.min(1, v))
-    Settings.volume = v
-    Settings.muted = false
-    AudioManager.setVolume(v)
-    AudioManager.setMuted(false)
-    Settings.save()
-    volumeFlash = 1.4
+    Settings.volume = math.max(0, math.min(1, v))
+    AudioManager.setVolume(Settings.volume)
     AudioManager.play("place1") -- so you can hear the new level
 end
 
-local function toggleMute()
-    Settings.muted = AudioManager.toggleMute()
-    Settings.save()
-    volumeFlash = 1.4
-end
-
--- ---------------------------------------------------------------- menu
-
-local function closeScreen()
-    screen = nil
-    helpFrom = nil
-end
-
-local function toggleDrawMode()
-    Settings.drawCount = (Settings.drawCount == 1) and 3 or 1
-    Settings.save()
+local function toggleCounter()
+    Settings.showCounter = not Settings.showCounter
 end
 
 local function buildMenu()
     menuItems = {
-        { label = "Resume", activate = closeScreen },
+        { label = "Resume", activate = closeMenu },
         { label = "New game", activate = function()
-            closeScreen(); newGame(); AudioManager.play("slide8")
+            closeMenu(); newGame(); AudioManager.play("slide8")
         end },
-        { label = "Restart this deal", activate = function()
-            local seed = game.seed
-            closeScreen(); newGame(seed); AudioManager.play("slide8")
-        end },
-        { label = "Cards per draw",
-          value = function()
-              local v = tostring(Settings.drawCount)
-              if Settings.drawCount ~= game.drawCount then v = v .. "  (next deal)" end
-              return v
-          end,
-          activate = toggleDrawMode, adjust = toggleDrawMode },
         { label = "Volume",
-          slider = function() return Settings.muted and 0 or Settings.volume end,
-          value = function() return Settings.muted and "off" or (math.floor(Settings.volume * 100 + 0.5) .. "%") end,
+          slider = function() return Settings.volume end,
+          value = function() return math.floor(Settings.volume * 100 + 0.5) .. "%" end,
           adjust = function(dir) changeVolume(dir * 0.1) end },
-        { label = "Sound",
-          value = function() return Settings.muted and "Off" or "On" end,
-          activate = toggleMute, adjust = toggleMute },
-        { label = "Controls", activate = function() screen = "help"; helpFrom = "menu" end },
-        { label = "Statistics", activate = function() screen = "stats" end },
+        { label = "Timer and moves",
+          value = function() return Settings.showCounter and "On" or "Off" end,
+          activate = toggleCounter, adjust = toggleCounter },
         { label = "Quit", activate = function() love.event.quit() end },
     }
 end
 
-local function openMenu()
-    screen = "menu"
-    menuSel = 1
-    AudioManager.play("slide1")
-end
-
-local function handleScreenAction(action)
-    if screen == "menu" then
-        local item = menuItems[menuSel]
-        if action == "up" then
-            menuSel = (menuSel - 2) % #menuItems + 1
-            AudioManager.play("slide1")
-        elseif action == "down" then
-            menuSel = menuSel % #menuItems + 1
-            AudioManager.play("slide1")
-        elseif action == "left" then
-            if item.adjust then item.adjust(-1) end
-        elseif action == "right" then
-            if item.adjust then item.adjust(1) end
-        elseif action == "select" or action == "move" then
-            if item.activate then item.activate() end
-        elseif action == "menu" then
-            closeScreen()
-        elseif action == "help" then
-            screen = "help"; helpFrom = "menu"
-        end
-    else -- help or stats
-        if action == "menu" or action == "select" or action == "move" or action == "help" then
-            if helpFrom == "menu" or screen == "stats" then
-                screen = "menu"
-                helpFrom = nil
-            else
-                closeScreen()
-            end
-        end
+local function handleMenuAction(action)
+    local item = menuItems[menuSel]
+    if action == "up" then
+        menuSel = (menuSel - 2) % #menuItems + 1
+        AudioManager.play("slide1")
+    elseif action == "down" then
+        menuSel = menuSel % #menuItems + 1
+        AudioManager.play("slide1")
+    elseif action == "left" then
+        if item.adjust then item.adjust(-1) end
+    elseif action == "right" then
+        if item.adjust then item.adjust(1) end
+    elseif action == "select" or action == "move" then
+        if item.activate then item.activate() end
+    elseif action == "menu" then
+        closeMenu()
     end
 end
 
@@ -462,7 +413,6 @@ end
 
 function love.load()
     love.graphics.setDefaultFilter("nearest", "nearest")
-    UI.init(GAME_W, GAME_H)
     buildFonts()
 
     local ok, img = pcall(function() return love.graphics.newImage("PNG/Texturelabs_Fabric_184M.jpg") end)
@@ -471,14 +421,15 @@ function love.load()
     Settings.load()
     AudioManager.init()
     AudioManager.setVolume(Settings.volume)
-    AudioManager.setMuted(Settings.muted)
 
     buildMenu()
     newGame()
 end
 
 function love.resize()
-    buildFonts()
+    -- dragging a window edge fires this many times a second; rebuild the fonts once it stops
+    fontsDirty = true
+    fontTimer = 0.2
 end
 
 function love.focus(focused)
@@ -490,30 +441,9 @@ function love.quit()
     return false
 end
 
-function love.keypressed(key)
-    if key == "f11" then
-        love.window.setFullscreen(not love.window.getFullscreen(), "desktop")
-        return
-    end
-
-    local mods = {
-        shift = love.keyboard.isDown("lshift") or love.keyboard.isDown("rshift"),
-        ctrl = love.keyboard.isDown("lctrl") or love.keyboard.isDown("rctrl"),
-    }
-    local action = Input.getAction(key, mods, now())
-    if not action then return end
-
-    -- available everywhere
-    if action == "volumeUp" then changeVolume(0.1); return end
-    if action == "volumeDown" then changeVolume(-0.1); return end
-    if action == "mute" then toggleMute(); return end
-
-    if screen then handleScreenAction(action); return end
-
-    if action == "menu" then openMenu(); return end
-    if action == "help" then screen = "help"; helpFrom = nil; return end
-
-    -- Allow restarting at any point (even during the cascade solve animation)
+-- Everything you can do while playing (the menu is handled separately)
+local function handleGameAction(action)
+    -- Allow restarting at any point (even during the finishing cascade)
     if action == "restart" then requestRestart(); return end
 
     -- Block gameplay while the finishing cascade runs
@@ -528,23 +458,10 @@ function love.keypressed(key)
     end
 
     -- Vim combo motions
-    if action == "bottomRow" then
-        if cursor.area == "tableau" then
-            focusTableau(cursor.index, false)   -- same column, deepest card
-        else
-            focusTableau(Layout.columnForTopItem(cursor.area, cursor.index), false)
-        end
-        return
-    end
-    if action == "farRight" then
-        if cursor.area == "tableau" then focusTableau(7, false) else focusTop("foundation", 4) end
-        return
-    end
-    if action == "farLeft" then
-        if cursor.area == "tableau" then focusTableau(1, false) else focusTop("stock") end
-        return
-    end
-    if action == "topRow" then focusTop("stock"); return end
+    if action == "bottomRow" then moveToBottomRow(); return end
+    if action == "farRight" then moveToFarRight(); return end
+    if action == "farLeft" then moveToFarLeft(); return end
+    if action == "topRow" then moveToTopRow(); return end
 
     if action == "left" or action == "right" or action == "up" or action == "down" then
         moveCursor(action)
@@ -557,90 +474,55 @@ function love.keypressed(key)
     end
 end
 
--- Window pixels -> game coordinates (nil when the click is on the letterbox bars)
-local function toGame(px, py)
-    local w, h = love.window.getMode()
-    local s = TLfres.getScale(GAME_W, GAME_H)
-    local gx = (px - (w - GAME_W * s) * 0.5) / s
-    local gy = (py - (h - GAME_H * s) * 0.5) / s
-    if gx < 0 or gx > GAME_W or gy < 0 or gy > GAME_H then return nil end
-    return gx, gy
-end
-
-function love.mousepressed(px, py, button, istouch, presses)
-    if screen then return end
-    local gx, gy = toGame(px, py)
-    if not gx then return end
-
-    if game.autoCompleting then return end
-    if game.won then
-        if winRecorded then newGame(); AudioManager.play("slide8") end
+function love.keypressed(key)
+    if key == "f11" then
+        love.window.setFullscreen(not love.window.getFullscreen(), "desktop")
         return
     end
 
-    if button == 2 then
-        if hand then hand = nil; AudioManager.play("place1") end
-        return
-    end
-    if button ~= 1 then return end
+    local isShift = love.keyboard.isDown("lshift") or love.keyboard.isDown("rshift")
+    local action = Input.getAction(key, isShift, now())
+    if not action then return end
 
-    local area, idx, abs = Layout.hit(layout, game, gx, gy)
-    if not area then
-        if hand then hand = nil; AudioManager.play("place1") end
+    if menuOpen then
+        handleMenuAction(action)
         return
     end
 
-    -- move the cursor to what was clicked
-    cursor.area = area
-    cursor.index = idx or 1
-    cursor.cardIndex = 0
-    local faceDown = false
-    if area == "tableau" then
-        local pile = game.tableau[cursor.index]
-        local first = firstFaceUp(pile)
-        if abs and first and abs >= first then
-            cursor.cardIndex = abs - first + 1
-        elseif abs then
-            faceDown = true
-        end
+    if action == "menu" then
+        menuOpen = true
+        menuSel = 1
+        AudioManager.play("slide1")
+        return
     end
-    clampCursor()
 
-    if hand then
-        local sameSpot = (hand.area == area) and (hand.index == cursor.index)
-        if sameSpot then
-            hand = nil
-            if presses and presses >= 2 then doMove() else AudioManager.play("place1") end
-        else
-            doMove()
-        end
-    elseif area == "stock" then
-        doSelect()                      -- draws
-    elseif not faceDown then
-        if presses and presses >= 2 then doMove() else doSelect() end
-    end
+    handleGameAction(action)
+    layoutDirty = true   -- something may have moved; recompute card positions once
 end
 
 function love.update(dt)
     dt = math.min(dt, 0.1)
 
+    if fontsDirty then
+        fontTimer = fontTimer - dt
+        if fontTimer <= 0 then fontsDirty = false; buildFonts() end
+    end
     if toast.t > 0 then toast.t = toast.t - dt end
-    if volumeFlash > 0 then volumeFlash = volumeFlash - dt end
-
     if hint and now() > hintUntil then hint = nil end
 
     -- the clock only runs while you are actually playing
-    if game.started and not game.won and not game.autoCompleting and not screen and hasFocus then
+    if game.started and not game.won and not game.autoCompleting and not menuOpen and hasFocus then
         game.elapsed = game.elapsed + dt
     end
 
     -- finishing cascade: one card to a foundation every few hundredths of a second
-    if game.autoCompleting and not game.won and not screen then
+    if game.autoCompleting and not game.won and not menuOpen then
         autoTimer = autoTimer + dt
         if autoTimer >= 0.07 then
             autoTimer = 0
             if game:autoCompleteStep() then
                 AudioManager.play("place2")
+                layoutDirty = true
             else
                 game.autoCompleting = false
             end
@@ -648,18 +530,25 @@ function love.update(dt)
         end
     end
 
-    -- safety net: never keep holding cards that are no longer there
-    if hand and not game:cardsFrom(hand) then hand = nil end
-
-    layout = Layout.compute(game, hand, cursor)
-    for id = 1, 52 do
-        local c = game.cards[id]
-        local t = layout.card[id]
-        if t then c:update(dt, t.x, t.y) end
+    -- positions are only recomputed after something changed ...
+    if layoutDirty then
+        layoutDirty = false
+        if hand and not game:cardsFrom(hand) then hand = nil end   -- never hold cards that are gone
+        Layout.compute(game, hand)
+        animating = true
+    end
+    -- ... and cards are only moved while some card is still on its way
+    if animating then
+        local any = false
+        local X, Y, cards = Layout.x, Layout.y, game.cards
+        for id = 1, 52 do
+            if cards[id]:update(dt, X[id], Y[id]) then any = true end
+        end
+        animating = any
     end
 
     -- celebration: cards bounce out of the foundations
-    if game.won and winRecorded then
+    if game.won and winShown then
         winFx.timer = winFx.timer - dt
         if winFx.timer <= 0 and #winFx.queue > 0 then
             winFx.timer = 0.18
@@ -688,52 +577,46 @@ end
 
 -- ---------------------------------------------------------------- drawing
 
-local function drawCenteredLabel(label, x, y, w)
-    love.graphics.setFont(fonts.small)
-    local tw = fonts.small:getWidth(label)
-    love.graphics.print(label, x + (w - tw) / 2, y)
-end
-
 local function drawEmptySlots()
     love.graphics.setFont(fonts.small)
     local function slot(area, i, label)
         local x, y = Layout.slot(area, i)
         love.graphics.setColor(1, 1, 1, 0.25)
         love.graphics.rectangle("line", x, y, CARD_W, CARD_H, 6)
-        drawCenteredLabel(label, x, y + CARD_H / 2 - 8, CARD_W)
+        love.graphics.print(label, x + (CARD_W - fonts.small:getWidth(label)) / 2, y + CARD_H / 2 - 8)
     end
-    if #game.stock == 0 then slot("stock", 1, #game.waste > 0 and "Redeal" or "Empty") end
-    if layout.restWaste == 0 then slot("waste", 1, "Waste") end
+    if #game.stock == 0 then slot("stock", 1, "Empty") end
+    if Layout.restWaste == 0 then slot("waste", 1, "Waste") end
     for f = 1, 4 do
-        if layout.restFound[f] == 0 then slot("foundation", f, "Base") end
+        if Layout.restFound[f] == 0 then slot("foundation", f, "Base") end
     end
     for t = 1, 7 do
-        if layout.restN[t] == 0 then slot("tableau", t, "Empty") end
+        if Layout.restN[t] == 0 then slot("tableau", t, "Empty") end
+    end
+end
+
+-- Cards that have settled are drawn first, cards still in flight on top of them.
+-- Only the top card of the stock, waste and foundations is drawn.
+local function drawPass(flying)
+    local S = Layout.show
+    local function one(c)
+        if S[c.id] and c.flying == flying then c:draw(c.x, c.y, CARD_W, CARD_H, false) end
+    end
+    for _, c in ipairs(game.stock) do one(c) end
+    for _, c in ipairs(game.waste) do one(c) end
+    for f = 1, 4 do
+        for _, c in ipairs(game.foundations[f]) do one(c) end
+    end
+    for t = 1, 7 do
+        for _, c in ipairs(game.tableau[t]) do one(c) end
     end
 end
 
 local function drawCards()
-    local flying = {}
-    local function consider(c)
-        local t = layout.card[c.id]
-        if not t or t.held then return end
-        if c.moving then
-            flying[#flying + 1] = c         -- cards in flight are drawn on top
-        elseif t.visible then
-            c:draw(c.x, c.y, CARD_W, CARD_H, false)
-        end
-    end
-    for _, c in ipairs(game.stock) do consider(c) end
-    for _, c in ipairs(game.waste) do consider(c) end
-    for f = 1, 4 do
-        for _, c in ipairs(game.foundations[f]) do consider(c) end
-    end
-    for t = 1, 7 do
-        for _, c in ipairs(game.tableau[t]) do consider(c) end
-    end
-    for _, c in ipairs(flying) do c:draw(c.x, c.y, CARD_W, CARD_H, false) end
-    for _, id in ipairs(layout.held) do
-        local c = game.cards[id]
+    drawPass(false)
+    if animating then drawPass(true) end
+    for i = 1, Layout.heldN do
+        local c = game.cards[Layout.held[i]]
         c:draw(c.x, c.y, CARD_W, CARD_H, true)
     end
 end
@@ -745,16 +628,6 @@ local function drawOutline(x, y, w, h, r, g, b, a)
     love.graphics.setLineWidth(1)
 end
 
--- rectangle around the cards of a source (using where they will end up)
-local function sourceRect(src)
-    local cards = game:cardsFrom(src)
-    if not cards then return nil end
-    local first = layout.card[cards[1].id]
-    local last = layout.card[cards[#cards].id]
-    if not first or not last then return nil end
-    return first.x, first.y, CARD_W, (last.y - first.y) + CARD_H
-end
-
 local function drawHint()
     if not hint then return end
     local pulse = 0.55 + 0.45 * math.sin(now() * 8)
@@ -763,14 +636,25 @@ local function drawHint()
         drawOutline(x, y, CARD_W, CARD_H, 0.3, 0.9, 1, pulse)
         return
     end
-    local x, y, w, h = sourceRect(hint.from)
-    if x then drawOutline(x, y, w, h, 0.3, 0.9, 1, pulse) end
 
+    -- the cards to move
+    local from = hint.from
+    if from.area == "tableau" then
+        local pile = game.tableau[from.index]
+        local top = Layout.y[pile[from.abs].id]
+        local bottom = Layout.y[pile[#pile].id]
+        drawOutline(Layout.x[pile[from.abs].id], top, CARD_W, bottom - top + CARD_H, 0.3, 0.9, 1, pulse)
+    else
+        local x, y = Layout.slot(from.area, from.index)
+        drawOutline(x, y, CARD_W, CARD_H, 0.3, 0.9, 1, pulse)
+    end
+
+    -- where they should go
     local to = hint.to
     if to.area == "tableau" then
-        local n = layout.tabNext[to.index]
-        local top = layout.restN[to.index] > 0 and layout.tabYs[to.index][layout.restN[to.index]] or n.y
-        drawOutline(n.x, top, CARD_W, CARD_H, 0.3, 0.9, 1, pulse)
+        local n = Layout.restN[to.index]
+        local y = (n > 0) and Layout.tabYs[to.index][n] or Layout.TABLEAU_Y
+        drawOutline(Layout.LEFT + (to.index - 1) * Layout.PITCH, y, CARD_W, CARD_H, 0.3, 0.9, 1, pulse)
     else
         local fx, fy = Layout.slot(to.area, to.index)
         drawOutline(fx, fy, CARD_W, CARD_H, 0.3, 0.9, 1, pulse)
@@ -778,46 +662,26 @@ local function drawHint()
 end
 
 local function drawCursor()
-    local col = { 1, 1, 0 }
-    local cards = hand and game:cardsFrom(hand)
-    if cards then
-        -- green when the cards would fit here, red when they would not
-        local ok = (cursor.area == "tableau" or cursor.area == "foundation")
-            and game:canPlace(cards, cursor.area, cursor.index, hand)
-        col = ok and { 0.35, 1, 0.35 } or { 1, 0.35, 0.35 }
-    end
-
     if cursor.area == "tableau" then
         local t = cursor.index
-        local x = Layout.colX(t)
-        local n = layout.restN[t]
-        local ys = layout.tabYs[t]
+        local x = Layout.LEFT + (t - 1) * Layout.PITCH
+        local n = Layout.restN[t]
+        local ys = Layout.tabYs[t]
         local colBottom = (n > 0) and (ys[n] + CARD_H) or (Layout.TABLEAU_Y + CARD_H)
 
         -- faint outline around the whole column
-        love.graphics.setColor(col[1], col[2], col[3], 0.2)
+        love.graphics.setColor(1, 1, 0, 0.2)
         love.graphics.rectangle("line", x - 4, Layout.TABLEAU_Y - 4, CARD_W + 8,
             colBottom - Layout.TABLEAU_Y + 8, 8)
 
-        if cards then
-            -- where the lifted cards would land
-            local nx, ny = layout.tabNext[t].x, layout.tabNext[t].y
-            drawOutline(nx, ny, CARD_W, CARD_H + (#cards - 1) * Layout.HAND_FAN, col[1], col[2], col[3], 0.9)
-        else
-            local pile = game.tableau[t]
-            if faceUpCount(pile) > 0 and cursor.cardIndex > 0 then
-                local abs = firstFaceUp(pile) + cursor.cardIndex - 1
-                if abs <= n then
-                    local cy = ys[abs]
-                    drawOutline(x, cy, CARD_W, (ys[n] + CARD_H) - cy, col[1], col[2], col[3], 0.9)
-                end
-            end
+        local pile = game.tableau[t]
+        if n > 0 and faceUpCount(pile) > 0 and cursor.cardIndex > 0 then
+            local abs = math.min(n, firstFaceUp(pile) + cursor.cardIndex - 1)
+            drawOutline(x, ys[abs], CARD_W, colBottom - ys[abs], 1, 1, 0, 0.9)
         end
     else
         local x, y = Layout.slot(cursor.area, cursor.index)
-        local w = CARD_W
-        if cursor.area == "waste" then w = w + (Layout.wasteFanCount(game) - 1) * Layout.WASTE_FAN end
-        drawOutline(x, y, w, CARD_H, col[1], col[2], col[3], 0.9)
+        drawOutline(x, y, CARD_W, CARD_H, 1, 1, 0, 0.9)
     end
 end
 
@@ -841,25 +705,17 @@ function love.draw()
         p.card:draw(p.x, p.y, CARD_W, CARD_H, false)
     end
 
-    if not game.won and not game.autoCompleting and not screen then
+    if not game.won and not game.autoCompleting and not menuOpen then
         drawHint()
         drawCursor()
     end
 
-    UI.sidebar(fonts, {
-        time = game.elapsed, moves = game.moves, seed = game.seed, drawCount = game.drawCount,
-        volume = Settings.volume, muted = Settings.muted,
-    })
+    if Settings.showCounter then UI.counter(fonts, game.elapsed, game.moves) end
 
-    if now() <= restartArmedUntil and not screen then UI.restartPrompt(fonts) end
+    if now() <= restartArmedUntil and not menuOpen then UI.restartPrompt(fonts) end
     if toast.t > 0 and toast.text then UI.toast(fonts, toast.text, math.min(1, toast.t / 0.5)) end
-    if volumeFlash > 0 then UI.volume(fonts, Settings.volume, Settings.muted, math.min(1, volumeFlash / 0.4)) end
-    if game.won and winInfo and not screen then UI.win(fonts, winInfo) end
-
-    if screen == "menu" then UI.menu(fonts, "Solitaire", menuItems, menuSel)
-    elseif screen == "help" then UI.help(fonts)
-    elseif screen == "stats" then UI.stats(fonts, Settings)
-    end
+    if game.won and winShown and not menuOpen then UI.win(fonts, game.elapsed, game.moves) end
+    if menuOpen then UI.menu(fonts, "Solitaire", menuItems, menuSel) end
 
     TLfres.endRendering()
 end
