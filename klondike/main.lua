@@ -3,17 +3,18 @@
 -- The keys ("place1", "place2", "slide1", "slide8", "shove", "pack_open") are used below to trigger them.
 --
 -- File overview:
---   main.lua      love callbacks, cursor/keyboard handling, drawing the table
---   game.lua      the rules engine (moves, hints, undo snapshots) - no drawing
---   layout.lua    where every card sits (recomputed only when something changed)
---   ui.lua        counter, menu, win panel, prompts
---   settings.lua  volume and the counter on/off setting, saved between runs
+--   main.lua       love callbacks, cursor/keyboard handling, drawing the table
+--   game.lua       the rules engine (moves, hints, undo snapshots) - no drawing
+--   layout.lua     where every card sits (recomputed only when something changed)
+--   ui.lua         counter, menu, win panel, prompts
+--   settings.lua   volume and the counter on/off setting, saved between runs
+--   background.lua animated table background (live shader) and shared colour palette
 
 local AudioManager = require "audio_manager"
+local Background = require "background"
 local Game = require "game"
 local Input = require "input"
 local Undo = require "undo"
-local Shaders = require "shaders"
 local TLfres = require "tlfres"
 local Layout = require "layout"
 local Settings = require "settings"
@@ -38,7 +39,6 @@ local winShown = false                       -- true once the win panel is up
 local winFx = { items = {}, queue = {}, timer = 0 }
 local autoTimer = 0
 local hasFocus = true
-local bgImage = nil
 local fonts = {}
 
 -- Work is only done when needed:
@@ -414,9 +414,7 @@ end
 function love.load()
     love.graphics.setDefaultFilter("nearest", "nearest")
     buildFonts()
-
-    local ok, img = pcall(function() return love.graphics.newImage("PNG/Texturelabs_Fabric_184M.jpg") end)
-    if ok and img then bgImage = img else bgImage = nil end
+    Background.load()
 
     Settings.load()
     AudioManager.init()
@@ -426,10 +424,9 @@ function love.load()
     newGame()
 end
 
+-- Window size changed: rebuild the fonts once the resizing settles (see love.update)
 function love.resize()
-    -- dragging a window edge fires this many times a second; rebuild the fonts once it stops
-    fontsDirty = true
-    fontTimer = 0.2
+    fontsDirty, fontTimer = true, 0.25
 end
 
 function love.focus(focused)
@@ -685,17 +682,11 @@ local function drawCursor()
     end
 end
 
+
 function love.draw()
     TLfres.beginRendering(GAME_W, GAME_H)
 
-    love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.setShader(Shaders.feltGradient)
-    if bgImage then
-        love.graphics.draw(bgImage, 0, 0, 0, GAME_W / bgImage:getWidth(), GAME_H / bgImage:getHeight())
-    else
-        love.graphics.rectangle("fill", 0, 0, GAME_W, GAME_H)
-    end
-    love.graphics.setShader()
+    Background.draw(GAME_W, GAME_H)
 
     drawEmptySlots()
     drawCards()
