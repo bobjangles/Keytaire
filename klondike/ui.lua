@@ -1,5 +1,5 @@
--- The few things drawn on top of the table: the time/moves counter, the menu,
--- the win panel, and two small prompts.
+-- The few things drawn on top of the table: the time/moves counter, the key-hints
+-- panel, the brightness overlay, the menu, the win panel, and two small prompts.
 -- All positions are in the 1280x720 game space (TLfres scales it to the window).
 -- Colours are derived from Background.palette so the UI always matches the table.
 local Background = require "background"
@@ -50,6 +50,23 @@ local function slider(x, y, w, value)
     love.graphics.rectangle("fill", x, y, w * math.max(0, math.min(1, value)), 8, 4)
 end
 
+-- ---------------------------------------------------------------- brightness
+
+-- level 1.0 = unchanged. Below 1 the table is dimmed with a black layer; above 1 a
+-- soft white layer is added on top. Called after the cards are drawn and before the
+-- cursor and the UI, so outlines and text stay crisp at any setting.
+function UI.brightness(level)
+    if level < 1 then
+        love.graphics.setColor(0, 0, 0, 1 - level)
+        love.graphics.rectangle("fill", 0, 0, W, H)
+    elseif level > 1 then
+        love.graphics.setBlendMode("add")
+        love.graphics.setColor(1, 1, 1, (level - 1) * 0.5)
+        love.graphics.rectangle("fill", 0, 0, W, H)
+        love.graphics.setBlendMode("alpha")
+    end
+end
+
 -- ---------------------------------------------------------------- counter
 
 -- The text only changes once per second or when you move, so it is built only then
@@ -64,6 +81,47 @@ function UI.counter(fonts, elapsed, moves)
     end
     text(fonts.medium, counterStr, 881, 21, 380, "right", DEEP[1], DEEP[2], DEEP[3], 0.7)   -- soft shadow
     text(fonts.medium, counterStr, 880, 20, 380, "right", 1, 1, 1, 0.92)
+end
+
+-- ---------------------------------------------------------------- key hints
+
+-- A small cheat sheet for beginners, in the free space to the right of the table.
+-- Keep the descriptions short: they must fit on one line.
+local HINT_ROWS = {
+    { "h j k l", "Move" },
+    { "gg   G",  "Top / bottom row" },
+    { "0   $",   "Far left / right" },
+    { "Space",   "Pick up / put back" },
+    { "Enter",   "Drop / auto-move" },
+    { "f",       "To foundation" },
+    { "t",       "Hint" },
+    { "u   n",   "Undo / redo" },
+    { "r",       "Restart" },
+    { "Esc",     "Menu" },
+    { "F1",      "Hide this panel" },
+}
+
+local HINT_X, HINT_Y, HINT_W = 1000, 56, 260
+local HINT_ROW = 18
+local HINT_H = 34 + #HINT_ROWS * HINT_ROW + 36    -- header + rows + the tip line
+
+local TIP_IDLE = "Space picks up a card"
+local TIP_HOLD = "Enter drops, Space puts back"
+
+function UI.keyHints(fonts, holding)
+    local x, y, w = HINT_X, HINT_Y, HINT_W
+    panel(x, y, w, HINT_H, 0.72)
+    text(fonts.medium, "Keys", x, y + 6, w, "center", ACCENT[1], ACCENT[2], ACCENT[3])
+
+    local cy = y + 34
+    for _, r in ipairs(HINT_ROWS) do
+        text(fonts.small, r[1], x + 14, cy, 64, "left", ACCENT[1], ACCENT[2], ACCENT[3])
+        text(fonts.small, r[2], x + 80, cy, w - 92, "left", 1, 1, 1, 0.85)
+        cy = cy + HINT_ROW
+    end
+
+    text(fonts.small, holding and TIP_HOLD or TIP_IDLE, x + 14, cy + 8, w - 28, "left",
+        ACCENT[1], ACCENT[2], ACCENT[3], 0.9)
 end
 
 -- ---------------------------------------------------------------- prompts

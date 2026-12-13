@@ -6,8 +6,8 @@
 --   main.lua       love callbacks, cursor/keyboard handling, drawing the table
 --   game.lua       the rules engine (moves, hints, undo snapshots) - no drawing
 --   layout.lua     where every card sits (recomputed only when something changed)
---   ui.lua         counter, menu, win panel, prompts
---   settings.lua   volume and the counter on/off setting, saved between runs
+--   ui.lua         counter, key-hints panel, brightness, menu, win panel, prompts
+--   settings.lua   volume, brightness, counter and key-hints settings, saved between runs
 --   background.lua animated table background (live shader) and shared colour palette
 
 local AudioManager = require "audio_manager"
@@ -369,8 +369,17 @@ local function changeVolume(delta)
     AudioManager.play("place1") -- so you can hear the new level
 end
 
+local function changeBrightness(delta)
+    local v = math.floor((Settings.brightness + delta) * 10 + 0.5) / 10
+    Settings.brightness = math.max(Settings.BRIGHT_MIN, math.min(Settings.BRIGHT_MAX, v))
+end
+
 local function toggleCounter()
     Settings.showCounter = not Settings.showCounter
+end
+
+local function toggleHints()
+    Settings.showHints = not Settings.showHints
 end
 
 local function buildMenu()
@@ -383,9 +392,18 @@ local function buildMenu()
           slider = function() return Settings.volume end,
           value = function() return math.floor(Settings.volume * 100 + 0.5) .. "%" end,
           adjust = function(dir) changeVolume(dir * 0.1) end },
+        { label = "Brightness",
+          slider = function()
+              return (Settings.brightness - Settings.BRIGHT_MIN) / (Settings.BRIGHT_MAX - Settings.BRIGHT_MIN)
+          end,
+          value = function() return math.floor(Settings.brightness * 100 + 0.5) .. "%" end,
+          adjust = function(dir) changeBrightness(dir * 0.1) end },
         { label = "Timer and moves",
           value = function() return Settings.showCounter and "On" or "Off" end,
           activate = toggleCounter, adjust = toggleCounter },
+        { label = "Key hints",
+          value = function() return Settings.showHints and "On" or "Off" end,
+          activate = toggleHints, adjust = toggleHints },
         { label = "Quit", activate = function() love.event.quit() end },
     }
 end
@@ -480,6 +498,13 @@ function love.keypressed(key)
     local isShift = love.keyboard.isDown("lshift") or love.keyboard.isDown("rshift")
     local action = Input.getAction(key, isShift, now())
     if not action then return end
+
+    -- F1 shows / hides the key-hints panel, in the menu as well as in the game
+    if action == "toggleKeys" then
+        toggleHints()
+        Settings.save()
+        return
+    end
 
     if menuOpen then
         handleMenuAction(action)
@@ -618,11 +643,22 @@ local function drawCards()
     end
 end
 
-local function drawOutline(x, y, w, h, r, g, b, a)
+-- pad = how far the outline sits outside the card (the cursor uses the default, 6)
+local function drawOutline(x, y, w, h, r, g, b, a, pad)
+    pad = pad or 6
     love.graphics.setColor(r, g, b, a)
     love.graphics.setLineWidth(3)
-    love.graphics.rectangle("line", x - 6, y - 6, w + 12, h + 12, 8)
+    love.graphics.rectangle("line", x - pad, y - pad, w + pad * 2, h + pad * 2, pad + 2)
     love.graphics.setLineWidth(1)
+end
+
+-- The hint marker is a pulsing tint over the card(s) plus an outline set wider than the
+-- cursor's, so it is still visible when the cursor is sitting on the hinted card.
+local HINT_PAD = 11
+local function drawHintBox(x, y, w, h, pulse)
+    love.graphics.setColor(0.3, 0.9, 1, 0.12 + 0.14 * pulse)
+    love.graphics.rectangle("fill", x, y, w, h, 6)
+    drawOutline(x, y, w, h, 0.3, 0.9, 1, pulse, HINT_PAD)
 end
 
 local function drawHint()
@@ -630,7 +666,7 @@ local function drawHint()
     local pulse = 0.55 + 0.45 * math.sin(now() * 8)
     if hint.draw then
         local x, y = Layout.slot("stock")
-        drawOutline(x, y, CARD_W, CARD_H, 0.3, 0.9, 1, pulse)
+        drawHintBox(x, y, CARD_W, CARD_H, pulse)
         return
     end
 
@@ -640,10 +676,10 @@ local function drawHint()
         local pile = game.tableau[from.index]
         local top = Layout.y[pile[from.abs].id]
         local bottom = Layout.y[pile[#pile].id]
-        drawOutline(Layout.x[pile[from.abs].id], top, CARD_W, bottom - top + CARD_H, 0.3, 0.9, 1, pulse)
+        drawHintBox(Layout.x[pile[from.abs].id], top, CARD_W, bottom - top + CARD_H, pulse)
     else
         local x, y = Layout.slot(from.area, from.index)
-        drawOutline(x, y, CARD_W, CARD_H, 0.3, 0.9, 1, pulse)
+        drawHintBox(x, y, CARD_W, CARD_H, pulse)
     end
 
     -- where they should go
@@ -651,10 +687,10 @@ local function drawHint()
     if to.area == "tableau" then
         local n = Layout.restN[to.index]
         local y = (n > 0) and Layout.tabYs[to.index][n] or Layout.TABLEAU_Y
-        drawOutline(Layout.LEFT + (to.index - 1) * Layout.PITCH, y, CARD_W, CARD_H, 0.3, 0.9, 1, pulse)
+        drawHintBox(Layout.LEFT + (to.index - 1) * Layout.PITCH, y, CARD_W, CARD_H, pulse)
     else
         local fx, fy = Layout.slot(to.area, to.index)
-        drawOutline(fx, fy, CARD_W, CARD_H, 0.3, 0.9, 1, pulse)
+        drawHintBox(fx, fy, CARD_W, CARD_H, pulse)
     end
 end
 
@@ -696,12 +732,16 @@ function love.draw()
         p.card:draw(p.x, p.y, CARD_W, CARD_H, false)
     end
 
+    -- brightness setting: affects the table and the cards, not the cursor or the UI
+    UI.brightness(Settings.brightness)
+
     if not game.won and not game.autoCompleting and not menuOpen then
         drawHint()
         drawCursor()
     end
 
     if Settings.showCounter then UI.counter(fonts, game.elapsed, game.moves) end
+    if Settings.showHints and not game.won then UI.keyHints(fonts, hand ~= nil) end
 
     if now() <= restartArmedUntil and not menuOpen then UI.restartPrompt(fonts) end
     if toast.t > 0 and toast.text then UI.toast(fonts, toast.text, math.min(1, toast.t / 0.5)) end

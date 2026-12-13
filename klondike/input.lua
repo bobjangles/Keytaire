@@ -13,6 +13,7 @@ Input.bindings = {
     redo = {"n"},
     hint = {"t"},
     menu = {"escape"},
+    toggleKeys = {"f1"},     -- show / hide the key-hints panel
 }
 
 -- key -> action lookup, built once (the original searched every binding on every key press)
